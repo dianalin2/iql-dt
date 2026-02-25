@@ -2,189 +2,76 @@ from env import *
 import d3rlpy
 from rl_utils import R_score
 import matplotlib.pyplot as plt
-from dt.decision_transformer import DecisionTransformer
 import h5py
-from dt.act_trainer import ActTrainer
 import numpy as np
-
-NUM_SCENARIOS = 10
-MAX_SEQ_LEN = 20
-BATCH_SIZE = 64
-LR = 1e-4
 
 all_R_scores = []
 
 with h5py.File('dataset_trajectory.h5', 'r') as f:
+    print(f.keys())
     observations = f['observations'][:]
     actions = f['actions'][:]
     rewards = f['rewards'][:]
-    print(f.keys())
-    returns_to_go = f['returns_to_go'][:]
+    terminals = f['terminals'][:]
+    timeouts = f['timeouts'][:]
 
-    # normalize returns_to_go
-    rtg_scale = np.max(returns_to_go)
-    returns_to_go = returns_to_go / rtg_scale
+dataset = d3rlpy.dataset.MDPDataset(
+    observations=observations,
+    actions=actions,
+    rewards=rewards,
+    terminals=terminals,
+    timeouts=timeouts,
+    action_space=d3rlpy.ActionSpace.CONTINUOUS
+)
 
-obs_dim = observations.shape[1]
-action_dim = actions.shape[1] if len(actions.shape) > 1 else 1
+R_scores = []
+std_R_scores = []
 
-def get_batch(batch_size=BATCH_SIZE, max_len=MAX_SEQ_LEN):
-    """
-    Returns:
-      states: [B, S, obs_dim]
-      actions: [B, S, act_dim]
-      rewards: [B, S]
-      rtg: [B, S, 1]  # normalized returns-to-go
-      timesteps: [B, S] (long)
-      attention_mask: [B, S] (long, 1 valid, 0 pad)
-    """
-    idxs = np.random.randint(0, len(observations) - max_len, size=batch_size)
+dt = d3rlpy.algos.DecisionTransformerConfig().create()
 
-    s_batch, a_batch, r_batch, rtg_batch, t_batch, attn_batch = [], [], [], [], [], []
+eval_ue_nums = [random.randint(10, 24) for _ in range(10)]
 
-    for idx in idxs:
-        s = observations[idx:idx+max_len]   # shape maybe < max_len
-        a = actions[idx:idx+max_len]
-        r = rewards[idx:idx+max_len]
-        rtg = returns_to_go[idx:idx+max_len]   # assumed precomputed per timestep
+def epoch_callback(algo, epoch, total_steps, R_scores=R_scores, std_R_scores=std_R_scores):
+    if total_steps % 5000 == 0:
+        print(f"Epoch {epoch} completed. Evaluating...")
+    else:
+        return
 
-        seq_len = len(s)
+    env = Env(random_seed=epoch + 300)
+    observations, done = env.struct_obv(), False
 
-        if seq_len < max_len:
-            pad_len = max_len - seq_len
-            s = np.vstack([np.zeros((pad_len, obs_dim)), s])
-            a = np.vstack([np.zeros((pad_len, action_dim)), a])
-            r = np.concatenate([np.zeros(pad_len), r])
-            rtg = np.concatenate([np.zeros(pad_len), rtg])
-            t = np.concatenate([np.zeros(pad_len, dtype=np.int64), np.arange(seq_len, dtype=np.int64)])
-            attn = np.concatenate([np.zeros(pad_len, dtype=np.int64), np.ones(seq_len, dtype=np.int64)])
-        else:
-            t = np.arange(max_len, dtype=np.int64)
-            attn = np.ones(max_len, dtype=np.int64)
+    eval_scores = []
+    for test_seed in range(10):
+        eval_env = Env(random_seed=test_seed, ueNum=eval_ue_nums[test_seed])
+        done = False
 
-        s_batch.append(s)
-        a_batch.append(a)
-        r_batch.append(r)
-        # normalize RTG by rtg_scale
-        rtg_batch.append(rtg[:, None])   # [S,1]
-        t_batch.append(t)
-        attn_batch.append(attn)
+        obs = eval_env.struct_obv()
+        reward = 0
 
-    # convert to torch tensors with correct dtype
-    s_batch = torch.tensor(np.array(s_batch), dtype=torch.float32)        # [B,S,obs_dim]
-    a_batch = torch.tensor(np.array(a_batch), dtype=torch.float32)        # [B,S,act_dim]
-    r_batch = torch.tensor(np.array(r_batch), dtype=torch.float32)        # [B,S]
-    rtg_batch = torch.tensor(np.array(rtg_batch), dtype=torch.float32)    # [B,S,1]
-    t_batch = torch.tensor(np.array(t_batch), dtype=torch.long)           # [B,S]
-    attn_batch = torch.tensor(np.array(attn_batch), dtype=torch.long)     # [B,S]
+        worker = algo.as_stateful_wrapper(target_return=10)
+        while not done:
+            action = worker.predict(np.array(observations), reward)
+            discrete_action = np.clip(np.round(action), 0, TOP_K).astype(int)
+            obs, reward, done = eval_env.step(discrete_action)
+        eval_scores.append(R_score(eval_env))
+    R_scores.append(np.mean(eval_scores))
+    std_R_scores.append(np.std(eval_scores))
+    print(f"Epoch {epoch}: R_score = {R_scores[-1]} ± {std_R_scores[-1]}")
 
-    return s_batch, a_batch, r_batch, rtg_batch, t_batch, attn_batch
+dt.fit(dataset, n_steps=5 * 5000, n_steps_per_epoch=5000, callback=epoch_callback)
 
+print(f"Final R_score: {R_scores[-1]}")
 
+R_scores = np.array(R_scores)
+std_R_scores = np.array(std_R_scores)
 
-buffer = d3rlpy.dataset.FIFOBuffer(limit=100000)
-
-for i in range(NUM_SCENARIOS):
-
-    # dt = DecisionTransformer(obs_dim, action_dim, hidden_size=128, n_layer=3, n_head=1, max_length=MAX_SEQ_LEN, action_tanh=True)
-    dt = DecisionTransformer(obs_dim, action_dim, hidden_size=128, n_layer=3, n_head=1, max_length=MAX_SEQ_LEN, action_tanh=False)
-    model = dt.transformer
-
-    optimizer = torch.optim.AdamW(dt.parameters(), lr=LR, weight_decay=1e-4)
-
-    trainer = ActTrainer(
-        model=dt,
-        optimizer=optimizer,
-        batch_size=BATCH_SIZE,
-        get_batch=get_batch,
-        loss_fn=lambda s_hat, a_hat, r_hat, s, a, r: torch.mean((a_hat - a)**2)
-    )
-
-    num_training_steps = 200  # adjust as needed
-    for step in range(num_training_steps):
-        trainer.train_step()
-        if step % 20 == 0:
-            print(f"Training step {step} completed")
-
-    # save the model
-    torch.save(dt.state_dict(), "models/dt.pth")
-    dt = dt.eval()
-
-    # normalized_target_return = np.percentile(returns_to_go, 90)
-    # force expert
-    normalized_target_return = np.max(returns_to_go)
-    current_rtg = normalized_target_return 
-    # target_return = np.max(returns_to_go)
-
-    env = Env(random_seed=i)
-    done = False
-    obs = env.struct_obv()
-
-    states = []
-    actions_seq = []
-    rewards_seq = []
-    timesteps = []
-    cumulative_reward = 0.0
-
-    R_scores = []
-
-    while not done:
-        seq_len = len(states)
-        # build inputs (lists)
-        s_input = list(states[-MAX_SEQ_LEN:])
-        a_input = list(actions_seq[-MAX_SEQ_LEN:])
-        r_input = list(rewards_seq[-MAX_SEQ_LEN:])
-        t_input = list(timesteps[-MAX_SEQ_LEN:])
-
-        # if sequence is empty, create zero-length lists
-        pad_len = MAX_SEQ_LEN - len(s_input)
-        if pad_len > 0:
-            s_input = [np.zeros(obs_dim)] * pad_len + s_input
-            a_input = [np.zeros(action_dim)] * pad_len + a_input
-            r_input = [0.0] * pad_len + r_input
-            t_input = [0] * pad_len + t_input
-            # rtg_seq = [0.0] * pad_len + rtg_seq
-
-        # convert to arrays and add batch dim
-        s_tensor = torch.tensor(np.array(s_input)).unsqueeze(0).float()
-        a_tensor = torch.tensor(np.array(a_input)).unsqueeze(0).float()
-        r_tensor = torch.tensor(np.array(r_input)).unsqueeze(0).float()
-        # rtg_tensor = torch.tensor(np.array(rtg_seq)[:, None]).unsqueeze(0).float()
-        rtg_tensor = torch.tensor([[normalized_target_return]] * MAX_SEQ_LEN).unsqueeze(0).float()
-        t_tensor = torch.tensor(np.array(t_input)).unsqueeze(0).long()
-
-        action = dt.get_action(s_tensor, a_tensor, r_tensor, rtg_tensor, t_tensor)
-        action_np = action.detach().cpu().numpy()
-        # discretize / clip as needed
-        discrete_action = np.clip(np.round(action_np), 0, TOP_K).astype(int)
-
-        next_obs, reward, done = env.step(discrete_action)
-        reward = float(reward)
-        cumulative_reward += float(reward)
-
-        normalized_reward = reward / rtg_scale
-        current_rtg = current_rtg - normalized_reward
-
-        # append real scalars to sequences (for next step)
-        states.append(obs)
-        actions_seq.append(discrete_action.squeeze().tolist() if np.ndim(discrete_action) > 0 else int(discrete_action))
-        rewards_seq.append(float(reward))
-        timesteps.append(len(timesteps))
-        obs = next_obs
-        R_scores.append(R_score(env))
-    all_R_scores.append(R_scores)
-
-all_R_scores = np.array(all_R_scores)
-mean_R_scores = np.mean(all_R_scores, axis=0)
-std_R_scores = np.std(all_R_scores, axis=0)
-
-np.savetxt("plots/mean_R_scores_dt.txt", mean_R_scores)
+# Output data for plotting
+np.savetxt("plots/mean_R_scores_dt.txt", R_scores)
 np.savetxt("plots/std_R_scores_dt.txt", std_R_scores)
 
-print(f"Final R_score: {mean_R_scores[-1]}")
-plt.plot(mean_R_scores)
-plt.fill_between(range(len(mean_R_scores)), mean_R_scores - std_R_scores, mean_R_scores + std_R_scores, alpha=0.2)
+plt.plot(R_scores)
+plt.fill_between(range(len(R_scores)), R_scores - std_R_scores, R_scores + std_R_scores, alpha=0.2)
 plt.xlabel('Time step')
 plt.ylabel('R_score')
-plt.title(f'R_score over time for DT (n={NUM_SCENARIOS})')
+plt.title(f'R_score over time for Decision Transformer (n={len(R_scores)})')
 plt.show()

@@ -1,7 +1,7 @@
 import numpy as np
 import matplotlib.pyplot as plt
 
-for algo in ['iql', 'sac', 'dt']:
+for algo in ['iql', 'sac']:
     mean_R_scores = np.loadtxt(f"plots/mean_R_scores_{algo}.txt")
     std_R_scores = np.loadtxt(f"plots/std_R_scores_{algo}.txt")
     

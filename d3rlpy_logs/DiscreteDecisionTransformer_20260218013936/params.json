@@ -1,0 +1,64 @@
+{
+  "observation_shape": [
+    24
+  ],
+  "action_size": 4,
+  "config": {
+    "type": "discrete_decision_transformer",
+    "params": {
+      "batch_size": 128,
+      "gamma": 0.99,
+      "observation_scaler": {
+        "type": "none",
+        "params": {}
+      },
+      "action_scaler": {
+        "type": "none",
+        "params": {}
+      },
+      "reward_scaler": {
+        "type": "none",
+        "params": {}
+      },
+      "compile_graph": false,
+      "context_size": 20,
+      "max_timestep": 1000,
+      "learning_rate": 0.0006,
+      "encoder_factory": {
+        "type": "default",
+        "params": {
+          "activation": "relu",
+          "use_batch_norm": false,
+          "dropout_rate": null
+        }
+      },
+      "optim_factory": {
+        "type": "adam",
+        "params": {
+          "clip_grad_norm": null,
+          "lr_scheduler_factory": {
+            "type": "none",
+            "params": {}
+          },
+          "betas": [
+            0.9,
+            0.999
+          ],
+          "eps": 1e-08,
+          "weight_decay": 0,
+          "amsgrad": false
+        }
+      },
+      "num_heads": 8,
+      "num_layers": 6,
+      "attn_dropout": 0.1,
+      "resid_dropout": 0.1,
+      "embed_dropout": 0.1,
+      "activation_type": "gelu",
+      "embed_activation_type": "tanh",
+      "position_encoding_type": "global",
+      "warmup_tokens": 10240,
+      "final_tokens": 30000000
+    }
+  }
+}

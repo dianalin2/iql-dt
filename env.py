@@ -12,8 +12,7 @@ sys.path.append("../..")
 # Environment Parameters
 AREA_SIZE = 100       # 100x100 m^2 area
 MAX_UE_SPEED = 1      # 1 m/s
-# EPISODE_LENGTH = 200  # T = 200
-EPISODE_LENGTH = 2000  # T = 200
+EPISODE_LENGTH = 200  # T = 200
 
 # RL Parameters
 GAMMA = 0.95          # Reward discount factor

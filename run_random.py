@@ -9,8 +9,9 @@ NUM_SCENARIOS = 10
 
 all_R_scores = []
 
+eval_ue_nums = [random.randint(10, 24) for _ in range(NUM_SCENARIOS)]
 for i in range(NUM_SCENARIOS):
-    env = Env(random_seed=i)
+    env = Env(random_seed=i, ueNum=eval_ue_nums[i])
 
     done = False
     observations = env.struct_obv()
